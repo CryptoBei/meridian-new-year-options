@@ -20,6 +20,12 @@ DEADLINE = datetime(2027, 1, 4, 21, 30, tzinfo=timezone.utc)
 BTC_CALL = "BTC_USDC-29JAN27-50000-C"
 BTC_STEP = 0.02
 MAX_BTC_QTY = 0.06
+# Premium sanity cap: mid was ~$2,975-3,020 at build (2026-12-28).
+# Refuse new tranches if premium has spiked >~20% above that level
+# (chasing a volatility spike) or the book is wider than 15% of mid
+# (spread cost would eat the +35% target); exits are never gated.
+MAX_BTC_PREMIUM = 3600.0
+MAX_SPREAD_FRAC = 0.15
 STATE = Path(os.environ.get("BOT_STATE", Path(__file__).with_name("state.json")))
 
 
@@ -63,6 +69,13 @@ def deribit_mid(instrument):
     if bid and ask:
         return (bid + ask) / 2, ask - bid
     return d.get("mark_price"), None
+
+
+def btc_entry_ok(mid, spread):
+    """Liquidity/premium guard for new BTC call tranches only."""
+    if not mid or spread is None:
+        return False
+    return mid <= MAX_BTC_PREMIUM and spread < MAX_SPREAD_FRAC * mid
 
 
 def load_state():
@@ -123,7 +136,10 @@ def main():
                 if avg and (mid / avg - 1 >= 0.35 or mid / avg - 1 <= -0.30):
                     place(state, BTC_CALL, "sell", f"{held:.2f}")
                     held = 0.0
-            if (held < MAX_BTC_QTY and mid and spread is not None and spread < 0.25 * mid
+            if held < MAX_BTC_QTY and mid and not btc_entry_ok(mid, spread):
+                print(now.isoformat(), "btc entry guard blocked", "mid", mid,
+                      "spread", spread, flush=True)
+            if (held < MAX_BTC_QTY and btc_entry_ok(mid, spread)
                     and len(btc_closes) >= 8 and btc_closes[-1] > btc_closes[0]
                     and now.timestamp() - state["last"].get(BTC_CALL, 0) > 6 * 3600):
                 place(state, BTC_CALL, "buy", f"{BTC_STEP:.2f}")
